@@ -4,6 +4,7 @@ Start with Python 3.11 or later and a fresh checkout.
 
 ```sh
 python3 -IB test_atlas.py
+python3 -IB atlas.py start --demo
 python3 -IB atlas.py check --demo --json
 ```
 
@@ -21,7 +22,7 @@ and screenshots of private projects out of issues and pull requests.
 ## Submit a change
 
 Keep scans read-only and the runtime dependency-free. Preserve opt-in inspection,
-exclusive registry creation and preview-bound changes. Include
+exclusive registry creation, create-only starter drafts and preview-bound changes. Include
 a regression test that fails before the fix and passes after it. Update the
 README when commands, output, privacy boundaries or exit codes change.
 Use synthetic fixtures for all tests and examples.

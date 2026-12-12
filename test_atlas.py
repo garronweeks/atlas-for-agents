@@ -36,14 +36,15 @@ class AtlasCLI(unittest.TestCase):
 
     def cli(self, *args, code=0):
         result = subprocess.run([sys.executable, "-IB", str(HERE / "atlas.py"), *args],
-                                cwd=self.root, capture_output=True, text=True, timeout=10)
+                                cwd=self.root, capture_output=True, text=True, input="", timeout=10)
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn(str(self.root), result.stdout + result.stderr)
         self.assertNotIn("private-canary", result.stdout + result.stderr)
         if code == 2:
             self.assertTrue(result.stderr)
-            self.assertEqual(result.stdout, "")
+            if args[0] != "start":
+                self.assertEqual(result.stdout, "")
         return result.stdout.strip()
 
     def rows(self, *flags, code=0):
@@ -269,6 +270,141 @@ class AtlasCLI(unittest.TestCase):
         self.cli("sync", self.ws, "api", code=2)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse(list(self.ws.rglob(".atlas-*.tmp")))
+
+
+
+    def fresh(self):
+        folder = self.root / "First Project"
+        folder.mkdir()
+        return folder
+
+    def starter(self, folder, *flags):
+        draft = self.cli("start", folder, "--preview", *flags)
+        return draft.split("--apply ")[1].splitlines()[0]
+
+    def wizard(self, responses, *args, code=0):
+        result = subprocess.run([sys.executable, "-IB", str(HERE / "atlas.py"),
+                                 "start", "--interactive", *args],
+                                cwd=self.root, input="\n".join(responses) + "\n",
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result.stdout
+
+    def test_first_folder_demo(self):
+        before = set(self.root.iterdir())
+        self.assertIn("Trail Notes", self.cli("start", "--demo"))
+        self.assertIn("Fictional demo", self.wizard([""]))
+        self.cli("start", "--demo", self.root, code=2)
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_interactive_help_and_selection(self):
+        folder = self.fresh()
+        output = self.wizard(["?", "1", "2", "2", "Trail Notes", "Record a hike", "2",
+                              "1", "?", "1", "2", "1", "CREATE"], folder)
+        self.assertIn("Git saves versions", output)
+        self.assertIn("git diff --cached", output)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [".gitignore", "AGENTS.md", "README.md"])
+        self.assertIn("Record a hike", (folder / "README.md").read_text())
+        self.assertIn("home page", (folder / "AGENTS.md").read_text())
+
+    def test_cancel_at_confirmation_or_input_end(self):
+        folder = self.fresh()
+        answers = ["1", "1", "1", "New project", "", "1", "1", "1", "1"]
+        self.assertIn("Cancelled", self.wizard(answers + [""], folder))
+        self.wizard(answers, folder, code=130)
+        self.wizard(["q"], folder, code=130)
+        self.assertFalse(list(folder.iterdir()))
+
+    def test_guide_only(self):
+        folder = self.fresh()
+        self.assertIn("New Repository", self.cli("start", folder, "--guide-only"))
+        self.assertIn("git init", self.cli("start", folder, "--workflow", "terminal", "--guide-only"))
+        self.assertFalse(list(folder.iterdir()))
+        self.assertIn("Add Local Repository", self.wizard(["3", "1"], self.project))
+        self.assertNotIn("git init", self.cli("start", self.project, "--guide-only", "--workflow", "terminal"))
+
+    def test_single_checkout_and_empty_init(self):
+        self.assertIn("Existing Git project", self.cli("init", self.project, "--preview"))
+        self.assertIn("Empty folder", self.cli("init", self.fresh(), "--preview"))
+        self.assertEqual([p.name for p in self.project.iterdir()], [".git"])
+
+    def test_project_type_and_ai_rules(self):
+        for filename, clue, agent, target in (
+            ("index.html", "home page", "codex", "AGENTS.md"),
+            ("package.json", "sample input", "claude", "CLAUDE.md"),
+            ("pyproject.toml", "Python function", "gemini", "GEMINI.md"),
+            ("Cargo.toml", "Rust function", "none", None),
+        ):
+            folder = self.root / ("case-" + agent)
+            folder.mkdir()
+            (folder / filename).write_bytes(b"\xffprivate-canary")
+            (folder / ".env").write_text("private-canary")
+            flags = ("--agent", agent, "--title", "Sample", "--purpose", "Help a reader")
+            token = self.starter(folder, *flags)
+            self.assertEqual(len(list(folder.iterdir())), 2)
+            output = self.cli("start", folder, *flags, "--apply", token)
+            self.assertIn("Privacy reminder", output)
+            self.assertIn(clue, (folder / "README.md").read_text())
+            self.assertIn(".env", (folder / ".gitignore").read_text())
+            self.assertEqual((folder / ".env").read_text(), "private-canary")
+            if target:
+                self.assertTrue((folder / target).is_file())
+            self.assertIn("No new files", self.cli("start", folder, *flags))
+            self.assertFalse((folder / ".git").exists())
+
+    def test_only_selected_files_and_unchanged_rerun(self):
+        folder = self.fresh()
+        (folder / "readme.rst").write_bytes(b"private-canary\r\n")
+        (folder / "CLAUDE.md").write_text("private-canary")
+        flags = ("--only", "TODO.md", "--agent", "gemini")
+        token = self.starter(folder, *flags)
+        self.cli("start", folder, *flags, "--apply", token)
+        self.assertEqual(len(list(folder.iterdir())), 3)
+        self.assertEqual((folder / "readme.rst").read_bytes(), b"private-canary\r\n")
+        preview = self.cli("start", folder, "--preview", "--agent", "gemini")
+        self.assertNotIn("--- README", preview)
+        self.assertNotIn("--- GEMINI", preview)
+        self.cli("start", folder, *flags, "--apply", token, code=2)
+
+    def test_stale_plan_and_wrong_folder(self):
+        folder = self.fresh()
+        other = self.root / "second"
+        other.mkdir()
+        token = self.starter(folder)
+        self.cli("start", other, "--apply", token, code=2)
+        self.cli("start", folder, "--title", "Changed", "--apply", token, code=2)
+        (folder / "new.py").touch()
+        self.cli("start", folder, "--apply", token, code=2)
+        self.assertEqual([p.name for p in folder.iterdir()], ["new.py"])
+        self.assertFalse(list(other.iterdir()))
+
+    def test_start_avoids_workspace_and_git_internals(self):
+        self.cli("start", self.ws, code=2)
+        self.cli("start", self.project / ".git", code=2)
+        bare = self.fresh()
+        for part in ("HEAD", "objects", "refs"):
+            (bare / part).touch()
+        self.cli("start", bare, code=2)
+
+    def test_refuse_unsafe_text(self):
+        folder = self.fresh()
+        for text in ("private-canary@example.com", "key\nline", "a" * 200, "<html>"):
+            self.cli("start", folder, "--title", text, code=2)
+        self.assertFalse(list(folder.iterdir()))
+
+    @unittest.skipIf(os.name == "nt", "Link creation may require extra privileges")
+    def test_start_linked_targets(self):
+        folder = self.fresh()
+        alias = self.root / "pointer"
+        alias.symlink_to(folder, target_is_directory=True)
+        self.cli("start", alias, "--preview", code=2)
+        (folder / "README.md").symlink_to(self.registry)
+        original = self.registry.read_bytes()
+        token = self.starter(folder)
+        self.cli("start", folder, "--apply", token)
+        self.assertTrue((folder / "README.md").is_symlink())
+        self.assertEqual(self.registry.read_bytes(), original)
 
 
 if __name__ == "__main__":

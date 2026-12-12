@@ -1,37 +1,82 @@
-# Atlas for Agents
+# Atlas
 
-**Get a map of your Git projects and a briefing for the one you're about to change.**
+**Start with one folder. Learn what belongs in it, how to check your work and how to save a version.**
 
-Atlas reads selected local projects, finds dependencies across checkouts and
-prepares instructions for Codex, Claude Code and Gemini CLI. No account, model,
-background service or runtime dependency. Python 3.11 or newer.
+Atlas guides your first project even if you have never used GitHub. It also maps
+related projects and prepares briefings for coding assistants. Everything runs
+locally with Python 3.11 or newer. No account, model or background service is required.
 
-## Try it in 30 seconds
+## Start here
 
-From a downloaded source release, run the fictional demo without installing anything.
+If you downloaded the source ZIP, extract it first. On macOS open
+`Start Atlas.command`. On Windows open `Start Atlas.cmd`. These shortcuts open a
+text guide and require an installed copy of Python. If your system blocks a
+launcher, review the source and use the Python command below from the extracted
+folder. On Windows, substitute `py -3` for `python3`.
 
 ```sh
-python3 -IB atlas.py check --demo
+python3 -IB atlas.py start
 ```
 
-```text
-catalog  review  (scope changed)
-orders-api  review  (missing header)
-storefront  ok
-Review changes before copying a new header or baseline.
-```
+**Try it first.** Press Enter at the folder prompt to see a fictional hiking
+journal. The demo works without touching your projects. To use a real project,
+run the guide again and paste the path to an existing folder. A new empty folder
+is fine. Pick a single project rather than your home or downloads folder.
+
+1. Choose a goal. To learn without making files, select the save-only lesson.
+2. Pick GitHub Desktop for click-by-click guidance or the terminal for commands.
+3. Confirm the project type, add a title and goal, then choose any AI assistance.
+4. Review the suggestions. Type `?` when offered for help. Only typing
+   `CREATE` at the final prompt authorizes new files. Press Enter there to cancel.
+5. Follow the local save instructions. Atlas never runs Git or publishes to GitHub.
+
+| Suggested file | Why you might want it |
+| --- | --- |
+| `README.md` | Explain your idea and how to check the first milestone. |
+| `.gitignore` | Tell Git to skip common private files and build outputs. |
+| `TODO.md` | Get a short list of next steps tailored to your project. |
+| One optional agent file | Give Codex, Claude Code or Gemini a goal and working rules. |
+
+The starter uses names and file types, including Git markers. It doesn't read
+existing project contents or scan for secrets. Use only wording you would be
+comfortable sharing. It skips existing drafts, including common README variants,
+and leaves existing agent instructions alone. Each new file is verified after
+creation. If interrupted, check the folder for partial results before continuing.
+
+A **repository** is a project with a history. A **commit** records one version.
+GitHub can host a copy later. Before sharing, review existing history and every
+file you intend to include. Ignore rules do not protect files already committed.
+
+## Install the command
 
 Install from the directory containing the downloaded wheel. The command below
 works offline with a compatible Python already installed.
 
 ```sh
-uv tool install --offline ./atlas_repos-0.2.0-py3-none-any.whl
-atlas-repos --version
+uv tool install --offline ./atlas_repos-0.3.0-py3-none-any.whl
+atlas-repos start --demo
 ```
 
-Prefer pip? Run `python -m pip install --no-deps ./atlas_repos-0.2.0-py3-none-any.whl`
+Prefer pip? Run `python -m pip install --no-deps ./atlas_repos-0.3.0-py3-none-any.whl`
 in a virtual environment. From source, substitute `python3 -IB atlas.py` for
 `atlas-repos` in any example.
+
+### One project
+
+Run `atlas-repos start .` inside a project. Use `--guide-only` for instructions
+or `--preview` to print drafts without prompts. If standard input is redirected,
+the default is preview only. The following command uses a fictional example.
+
+```sh
+atlas-repos start . --kind website --title "Trail Notes" --purpose "Record a hike" --workflow desktop --agent codex --preview
+```
+
+Use `--only README.md` to limit creation to that file. Repeat `--only` to select
+more files. To apply a non-interactive preview, keep the same options, remove
+`--preview` and add `--apply` followed by the displayed digest. The digest is
+bound to the chosen folder, its top-level names and types, and the proposed bytes.
+If anything no longer matches, review a fresh preview. For a list of choices,
+run `atlas-repos start --help`.
 
 ## Organize a workspace
 
@@ -80,6 +125,8 @@ the plan again, edits one file and verifies the result. If the inputs changed,
 preview again. Run `atlas-repos check ./workspace` afterward.
 
 Choose `codex` for AGENTS.md, `claude` for CLAUDE.md or `gemini` for GEMINI.md.
+The single-project starter creates plain guidance. This separate workspace
+command can later add a managed block while retaining that guidance.
 Without a selection, Atlas prefers an existing managed block, then a sole
 instruction file, then AGENTS.md. Keep one block per project. Other tools can
 use the output of `brief` or reference the managed instructions where supported.

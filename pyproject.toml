@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "atlas-repos"
-version = "0.2.0"
-description = "Map local repositories and keep coding agent instructions current."
+version = "0.3.0"
+description = "Guide your first project, map local repositories and keep agent instructions current."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
