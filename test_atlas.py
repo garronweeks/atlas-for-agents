@@ -245,6 +245,19 @@ class AtlasCLI(unittest.TestCase):
         self.apply("api", "--refresh")
         self.cli("check", self.ws, "--strict")
 
+    def test_html_export_through_windows_text_pipe(self):
+        import html
+        self.registry.write_text(config(purpose="Café <山>"), encoding="utf-8")
+        script = ("import runpy, sys; sys.stdout.reconfigure(encoding='cp1252'); "
+                  "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+        result = subprocess.run([sys.executable, "-IB", "-c", script, str(HERE / "atlas.py"),
+                                 "map", str(self.root), "--html"], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = result.stdout.decode("ascii")
+        self.assertNotIn("<山>", page)
+        self.assertIn("Café <山>", html.unescape(page))
+        self.assertIn("Links to →", html.unescape(page))
+
     def test_package_metadata_and_html_escaping(self):
         self.manifest.write_text("invalid TOML")
         (self.ws / "api" / "README.md").write_text("# Useful <script> example")

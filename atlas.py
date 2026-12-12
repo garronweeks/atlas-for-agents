@@ -14,7 +14,7 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 LIMIT = 1024 * 1024
 INSTRUCTIONS = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 IGNORED = {*INSTRUCTIONS, "node_modules", "__pycache__", "dist", "build", "target", "venv", "coverage"}
@@ -1032,7 +1032,11 @@ def run(root, args):
     cmd = args.command
     if cmd == "map":
         projects = registry(root)
-        print(web_map(projects) if args.html else project_map(projects))
+        if args.html:
+            # Preserve Unicode in HTML even when the output pipe uses a legacy code page.
+            print(web_map(projects).encode("ascii", "xmlcharrefreplace").decode("ascii"))
+        else:
+            print(project_map(projects))
         return 0
     found = inventory(root)
     if cmd == "discover":

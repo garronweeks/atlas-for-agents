@@ -53,11 +53,11 @@ Install from the directory containing the downloaded wheel. The command below
 works offline with a compatible Python already installed.
 
 ```sh
-uv tool install --offline ./atlas_repos-0.3.0-py3-none-any.whl
+uv tool install --offline ./atlas_repos-0.3.1-py3-none-any.whl
 atlas-repos start --demo
 ```
 
-Prefer pip? Run `python -m pip install --no-deps ./atlas_repos-0.3.0-py3-none-any.whl`
+Prefer pip? Run `python -m pip install --no-deps ./atlas_repos-0.3.1-py3-none-any.whl`
 in a virtual environment. From source, substitute `python3 -IB atlas.py` for
 `atlas-repos` in any example.
 
