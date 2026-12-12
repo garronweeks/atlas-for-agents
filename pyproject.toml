@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "atlas-repos"
+version = "0.2.0"
+description = "Map local repositories and keep coding agent instructions current."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+atlas-repos = "atlas_repos:main"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.force-include]
+"atlas.py" = "atlas_repos.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["/atlas.py", "/test_atlas.py", "/README.md", "/LICENSE", "/CONTRIBUTING.md", "/pyproject.toml"]

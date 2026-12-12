@@ -20,7 +20,8 @@ and screenshots of private projects out of issues and pull requests.
 
 ## Submit a change
 
-Keep the CLI read-only and usable with the Python standard library. Include
+Keep scans read-only and the runtime dependency-free. Preserve opt-in inspection,
+exclusive registry creation and preview-bound changes. Include
 a regression test that fails before the fix and passes after it. Update the
 README when commands, output, privacy boundaries or exit codes change.
 Use synthetic fixtures for all tests and examples.
