@@ -495,6 +495,34 @@ class AtlasCLI(unittest.TestCase):
         self.assertNotIn("Try sample", filtered)
         self.assertNotIn("Unit test", self.cli("brief", p))
 
+    def test_resurface_older_lesson_and_keep_recall_read_only(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        for problem, fix, guard in (("Blank filter hides results", "Reset the filter", "Check blank and exact"),
+                                    ("Export loses accents", "Encode HTML", "Try non-ASCII output")):
+            self.cli("lesson", p, "--problem", problem, "--fix", fix,
+                     "--evidence", "Fixture test", "--prevent", guard)
+        self.cli("note", p, "--blocker", "A BLANK filter failed again")
+        before = [f.read_bytes() for f in self.memory_files()]
+        for result in [self.cli("resume", p, "--no-record"), self.cli("recall", p, "blank filter")]:
+            self.assertIn("Possible match", result)
+            self.assertIn("Reset the filter", result)
+            self.assertIn("Check blank and exact", result)
+            self.assertIn("Fixture test", result)
+            self.assertNotIn("Encode HTML", result)
+        self.assertIn("No matching", self.cli("recall", p, "filter layout"))
+        self.assertIn("No matching", self.cli("recall", p, "blank filter text color button hover focus contrast layout"))
+        self.assertIn("Same symptom text", self.cli("recall", p, "blank filter hides results"))
+        self.assertIn("No matching", self.cli("recall", p, "error failed again"))
+        (p / "newfile.py").touch()
+        self.assertRegex(self.cli("resume", p, "--no-record"), r"Possible match .*earlier snapshot")
+        self.assertNotIn("Reset the filter", self.cli("brief", p))
+        self.assertEqual(before, [f.read_bytes() for f in self.memory_files()])
+        self.cli("note", p, "--clear-blocker")
+        self.assertIn("Encode HTML", self.cli("resume", p))
+        self.cli("memory", p, "off")
+        self.cli("recall", p, "blank filter", code=2)
+
     def test_unsafe_notes_and_bad_data_fail_closed(self):
         p = self.project
         self.cli("memory", p, "on")

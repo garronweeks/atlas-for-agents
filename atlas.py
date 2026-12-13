@@ -1346,6 +1346,36 @@ def read_fields(args):
     return fields
 
 
+def recall_lesson(lessons, query, fingerprint=None):
+    """Compare symptoms only. Prefer specific overlap, then the latest record."""
+    skip = set("the and for with this that again from when not can does still after before "
+               "error issue problem fails failed failing working work broken fix".split())
+
+    def terms(text):
+        return set(re.findall(r"[^\W_]{3,}", text.casefold())) - skip
+
+    wanted = terms(query)
+    matches = []
+    for number, row in lessons:
+        problem = row["data"]["problem"]
+        saved = terms(problem)
+        shared = wanted & saved
+        exact = query.casefold() == problem.casefold()
+        if shared and (exact or len(shared) >= 2):
+            score = len(shared) / len(wanted | saved)
+            if score >= 0.25:
+                matches.append((exact, score, number, row, len(shared)))
+    if not matches:
+        print("  No matching lesson. Try memory FOLDER history --find WORD for a wider search.")
+        return
+    exact, _, number, row, count = max(matches, key=lambda item: item[:3])
+    flag = " · earlier snapshot" if fingerprint and fingerprint != row["basis"] else ""
+    print(f"  Possible match [#{number}, {row['at']}{flag}] · user-reported, verify before reusing")
+    print("    Same symptom text" if exact else f"    {count} shared symptom terms")
+    for key in LESSON_FIELDS:
+        print(f"    {key.capitalize()} · {row['data'][key]}")
+
+
 def show_notes(notes, lessons, fingerprint):
     print("\nYour notes · user-reported, not independently verified")
     for key in NOTE_FIELDS:
@@ -1353,7 +1383,9 @@ def show_notes(notes, lessons, fingerprint):
             number, value, row = notes[key]
             flag = "" if row["basis"] == fingerprint else " · earlier snapshot"
             print(f"  {key.capitalize()} [#{number}, {row['at']}{flag}] {value}")
-    if lessons:
+    if lessons and "blocker" in notes:
+        recall_lesson(lessons, notes["blocker"][1], fingerprint)
+    elif lessons:
         number, row = lessons[-1]
         flag = "" if row["basis"] == fingerprint else " · earlier snapshot"
         print(f"  Last lesson [#{number}, {row['at']}{flag}]")
@@ -1414,6 +1446,10 @@ def memory_command(root, args):
                 raise Invalid("Memory is off. Use memory FOLDER on to enable this project.")
             print("Memory is off. Nothing recorded. Use atlas-repos memory FOLDER on to opt in.")
             show_return(observation(root), None, {}, [], False)
+        elif action == "recall":
+            if not safe_note(args.symptom):
+                raise Invalid("Describe the symptom briefly without private data.")
+            recall_lesson(lessons, args.symptom)
         elif action in ("note", "lesson"):
             fields = read_fields(args)
             current = observation(root)
@@ -1457,7 +1493,7 @@ COACH = {
               "Check the folder and branch. Compare with the version your team uses before editing.",
               "A clean folder can still contain an older version."),
     "stuck": ("Have we tried this already?",
-              "Search your notes by symptom with memory FOLDER history --find WORD. Reproduce one small case.",
+              "Use recall FOLDER with a quoted symptom. Reproduce one small case.",
               "A previous fix is a lead. Compare its inputs and version with today's problem."),
     "fix": ("What catches this next time?",
             "First prove a test fails on the old behavior. Then fix it and check a nearby case that should still work.",
@@ -1497,10 +1533,13 @@ def add_memory(commands):
     advice = commands.add_parser("coach", help="Practical checks for common situations", allow_abbrev=False)
     advice.add_argument("topic", nargs="?", choices=COACH)
     for name, description in (("memory", "Control private project history"),
+                              ("recall", "Find a prior lesson by symptom without saving a query"),
                               ("note", "Record a project update"), ("lesson", "Record a fix and its prevention check"),
                               ("resume", "Compare recent work and plan the next step")):
         sub = commands.add_parser(name, help=description, allow_abbrev=False)
         sub.add_argument("root", metavar="FOLDER", nargs="?" if name == "resume" else None)
+        if name == "recall":
+            sub.add_argument("symptom", help="short description of the problem")
         if name == "memory":
             sub.add_argument("action", choices=("on", "off", "status", "location", "history"))
             sub.add_argument("--find", help="filter history by note text")
@@ -1589,13 +1628,14 @@ def resume_example():
 def run(root, args):
     cmd = args.command
     single = root.kind(".atlas.toml") is None
-    if cmd in ("resume", "memory", "note", "lesson") or (single and cmd in ("map", "brief", "check", "scan")):
+    memory_commands = ("resume", "memory", "note", "lesson", "recall")
+    if cmd in memory_commands or (single and cmd in ("map", "brief", "check", "scan")):
         if cmd == "brief" and args.name:
             raise Invalid("For one project, run brief FOLDER without a second name.")
         controls = cmd == "memory" and args.action in ("off", "location", "status")
         if not controls and root.kind(".git") is None and inventory(root):
             raise Invalid("Choose one project folder or run init for this parent workspace.")
-        if cmd in ("resume", "memory", "note", "lesson"):
+        if cmd in memory_commands:
             return memory_command(root, args)
         return one_project(root, args)
     if cmd == "brief" and (not args.name or args.with_notes):

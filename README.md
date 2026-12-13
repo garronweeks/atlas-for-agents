@@ -111,10 +111,19 @@ that would catch a repeat. Use a note for an unresolved theory. Atlas treats
 all descriptions and evidence as user reports. It never runs a proposed check.
 
 ```sh
+atlas-repos recall . "blank filter hides results"
 atlas-repos memory . history --find filter
 atlas-repos coach fix
 atlas-repos brief .
 ```
+
+When a blocker is active, `resume` looks for a matching earlier problem and shows
+its fix, evidence and prevention check. Use `recall` to try a symptom without
+adding it to Atlas history. Keep sensitive text out of shell arguments.
+Atlas compares words locally. It requires an exact problem with a useful term
+or at least two shared terms covering a quarter of the distinct useful terms
+across both descriptions. Higher overlap wins, then recency breaks ties.
+A match is a lead. Verify the fix on today's version.
 
 Use `coach` by itself to see nine situations, from a failed lookup to a release.
 The single-project `check`, `scan`, `map` and `brief` commands work without a
