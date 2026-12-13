@@ -12,9 +12,10 @@ import stat
 import sys
 import tomllib
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 LIMIT = 1024 * 1024
 INSTRUCTIONS = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 IGNORED = {*INSTRUCTIONS, "node_modules", "__pycache__", "dist", "build", "target", "venv", "coverage"}
@@ -87,7 +88,7 @@ class Directory:
 
 
 def valid_name(value):
-    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value)
+    return isinstance(value, str) and value == value.strip() and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_. -]*", value)
 
 
 def inventory(root):
@@ -427,7 +428,7 @@ def sync_header(root, project, target, apply):
         block = header(project).replace("\n", newline)
         if managed:
             old = text[text.index(START) + len(START):text.index(END)].replace("\r\n", "\n")
-            if not re.fullmatch(r"\n## [\w.-]+\n\nOwner: [^\n]+\n\nPurpose: [^\n]+\n", old):
+            if not re.fullmatch(r"\n## [\w. -]+\n\nOwner: [^\n]+\n\nPurpose: [^\n]+\n", old):
                 raise Invalid("Unexpected text in the managed block. Review it manually.")
             proposed = text[:text.index(START)] + block + text[text.index(END) + len(END):]
         else:
@@ -544,9 +545,9 @@ def web_map(projects):
     for name, p in sorted(projects.items()):
         users = sorted(n for n, r in projects.items() if name in r.get("related", []))
         def links(names):
-            return " ".join(f'<a href="#p-{n}">{n}</a>' for n in names) or "—"
+            return " ".join(f'<a href="#p-{n.replace(" ", ":")}">{n}</a>' for n in names) or "—"
         mode = "inspection enabled" if p.get("inspect") else "inventory only"
-        cards.append(f'<article id="p-{name}"><small>{mode}</small><h2>{name}</h2>'
+        cards.append(f'<article id="p-{name.replace(" ", ":")}"><small>{mode}</small><h2>{name}</h2>'
                      f'<p>{html.escape(p["purpose"])}</p><p>Owner · {html.escape(p["owner"])}</p>'
                      f'<div>Links to → {links(p.get("related", []))}</div>'
                      f'<div>Linked from ← {links(users)}</div></article>')
@@ -883,6 +884,7 @@ def first_save(has_git, workflow, created, facts):
         print('If it looks right, save it with git commit -m "Document the first milestone"')
     print("Leave publishing for later. Review the account, visibility, files and history first.")
     print("Try this check next: " + facts["test"])
+    print("Next visit: choose Return in the guide or run atlas-repos resume FOLDER.")
 
 
 def guide(root, args, interactive):
@@ -913,8 +915,10 @@ def guide(root, args, interactive):
     if interactive:
         goal = ask_choice("What would you like to do?", [
             "Prepare my project and learn how to save it", "Set up a coding assistant",
-            "Show me how to save my work without creating files"],
+            "Show me how to save my work without creating files", "Return to this project or manage memory"],
             explanation="Git saves versions locally. GitHub can host a copy later. Atlas only drafts starter files.")
+        if goal == 3:
+            return return_menu(root)
         if not args.workflow:
             workflow = ("desktop", "terminal")[ask_choice("How would you like to save your work?",
                 ["GitHub Desktop (clicks)", "Terminal (commands)"],
@@ -1028,8 +1032,574 @@ def add_starter(commands):
     sub.add_argument("--only", choices=GUIDE_FILES, action="append", help="limit new files (repeatable)")
 
 
+OBSERVE_SKIP = (IGNORED - set(INSTRUCTIONS)) | {
+    "vendor", "env", "virtualenv", "bower_components", "out", "cache", "htmlcov",
+    "site-packages", "bin", "obj", "pods", "deriveddata", "tmp", "logs",
+}
+OBSERVE_PRIVATE = re.compile(
+    r"credential|secret|password|passwd|token|private[-_ ]?key|api[-_ ]?key|"
+    r"service[-_ ]?account|id_(rsa|dsa|ecdsa|ed25519)|"
+    r"(^|[._ -])(env|keys?|pem|p12|pfx|ppk|keystore|jks|kdbx|netrc)([._ -]|$)"
+)
+
+
+def observation(root):
+    """Compare visible file metadata only. Reject partial or oversized snapshots."""
+    files, signals, examined = {}, set(), 0
+
+    def walk(directory, parts):
+        nonlocal examined
+        if parts and directory.kind(".git") is not None:
+            return False
+        names = []
+        with os.scandir(directory.path if directory.fd is None else directory.fd) as entries:
+            for entry in entries:
+                examined += 1
+                if examined > 10000:
+                    raise Invalid("Project exceeds 10,000 directory entries.")
+                names.append(entry.name)
+        folded = {name.casefold() for name in names}
+        if "head" in folded and ({"objects", "refs"} <= folded or "commondir" in folded):
+            if parts:
+                return False
+            raise Invalid("Choose a working folder outside Git metadata.")
+        if parts and ".git" in folded:
+            return False
+        git = ".git" in names and directory.kind(".git") in (stat.S_IFREG, stat.S_IFDIR)
+        for name in names:
+            lower = name.casefold()
+            if name.startswith(".") or lower in OBSERVE_SKIP or OBSERVE_PRIVATE.search(lower):
+                continue
+            info = os.lstat(directory.child(name), dir_fd=directory.fd)
+            if linked(info) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                if len(parts) >= 6:
+                    raise Invalid("Project exceeds six nested folders.")
+                with directory.enter(name) as child:
+                    walk(child, (*parts, name))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                if len(files) >= 1600:
+                    raise Invalid("Project exceeds 1,600 visible files.")
+                if not parts and name in STARTER_SIGNALS:
+                    signals.add(name)
+                key = hashlib.sha256(seed + os.fsencode("/".join((*parts, name)))).hexdigest()
+                stamp = f"{info.st_size}:{info.st_mtime_ns}".encode()
+                files[key] = hashlib.sha256(seed + bytes.fromhex(key) + stamp).hexdigest()
+        return git
+
+    try:
+        current = root.path.lstat()
+        resolved = root.path.resolve(strict=True)
+        pinned = os.fstat(root.fd) if root.fd is not None else current
+        if (linked(current) or not stat.S_ISDIR(current.st_mode) or not os.path.samestat(current, pinned)
+                or resolved == resolved.parent or any(p.rstrip(" .").casefold() == ".git"
+                                                      for p in (*root.path.parts, *resolved.parts))):
+            raise Invalid("Choose a real project folder outside Git internals.")
+        identity = [str(resolved), pinned.st_dev, pinned.st_ino]
+        seed = hashlib.sha256(json.dumps(identity).encode()).digest()
+        git = walk(root, ())
+    except (OSError, ValueError, RuntimeError):
+        raise Invalid("Cannot inspect the entire project. Check folder access and try again.") from None
+    result = {"count": len(files), "kind": starter_facts(signals)["kind"], "git": git, "files": files}
+    result["fingerprint"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    return result
+
+
+def changes(before, after):
+    old, new = before["files"], after["files"]
+    return {"added": len(new.keys() - old.keys()), "removed": len(old.keys() - new.keys()),
+            "modified": sum(new[k] != old[k] for k in new.keys() & old.keys())}
+
+
+MEMORY_MAX = 4096
+MEMORY_BYTES = 32 * 1024 * 1024
+EVENT_BYTES = 256 * 1024
+MEMORY_FULL = "History limit reached. Keep the old store and choose another ATLAS_MEMORY_HOME."
+
+
+def event_bytes(event):
+    validate_event(event)
+    data = (json.dumps(event, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+    if len(data) > EVENT_BYTES:
+        raise Invalid("Memory event exceeds 256 KiB. Reduce the observation size.")
+    return data
+
+
+def check_private(info, mode):
+    if linked(info) or (os.name != "nt" and (
+            info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode)):
+        raise Invalid("Memory must be private. Use owner-only directories (0700) and files (0600).")
+
+
+def read_event(folder, name, remaining):
+    if folder.kind(name) != stat.S_IFREG:
+        raise Invalid("Expected a regular memory file without links.")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(folder.child(name), flags | getattr(os, "O_NONBLOCK", 0), dir_fd=folder.fd)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        check_private(info, 0o600)
+        if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+            raise Invalid("Unsafe memory file.")
+        data = stream.read(min(EVENT_BYTES, remaining) + 1)
+    if len(data) > remaining:
+        raise Invalid(MEMORY_FULL)
+    if len(data) > EVENT_BYTES:
+        raise Invalid("Memory file exceeds 256 KiB.")
+    try:
+        event = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Invalid("Invalid memory file. Inspect the local history.") from None
+    if (not isinstance(event, dict) or event.get("project") != folder.path.name
+            or event.get("index") != int(name[:8]) or event_bytes(event) != data):
+        raise Invalid("Memory record changed or malformed. Inspect the local history.")
+    return event, len(data)
+
+
+@contextmanager
+def memory_store(root, create=False):
+    from contextlib import ExitStack
+    override = os.environ.get("ATLAS_MEMORY_HOME")
+    home = Path(override) if override is not None else Path.home() / ".atlas-repos-memory"
+    if (not home.is_absolute() or not home.name or ".." in home.parts
+            or any(n.rstrip(" .").casefold() == ".git" for n in home.parts)):
+        raise Invalid("Choose an absolute ATLAS_MEMORY_HOME outside Git projects.")
+    project = root.path.resolve(strict=True)
+    info = os.fstat(root.fd) if root.fd is not None else project.stat()
+    if not os.path.samestat(info, project.stat()):
+        raise Invalid("Project directory changed.")
+    key = hashlib.sha256(json.dumps([str(project), info.st_dev, info.st_ino]).encode()).hexdigest()
+    parts = (*home.parts[1:], key)
+    with ExitStack() as stack:
+        folder = Directory(Path(home.anchor))
+        for index, name in enumerate(parts):
+            if os.path.samestat(info, os.fstat(folder.fd) if folder.fd is not None else folder.path.stat()):
+                raise Invalid("Choose a memory location outside the project.")
+            private = index >= len(parts) - 2
+            if private and folder.kind(".git") is not None:
+                raise Invalid("Choose a memory location outside Git projects.")
+            if folder.kind(name) is None:
+                if not create:
+                    yield None, []
+                    return
+                if not private:
+                    raise Invalid("Choose a memory home with an existing parent directory.")
+                os.mkdir(folder.child(name), 0o700, dir_fd=folder.fd)
+            if index == 0 and sys.platform == "darwin" and name in ("var", "tmp", "etc"):
+                if (folder.path / name).resolve(strict=True) == Path("/private") / name:
+                    folder = stack.enter_context(folder.enter("private"))
+            folder = stack.enter_context(folder.enter(name))
+            if private:
+                pinned = os.fstat(folder.fd) if folder.fd is not None else folder.path.lstat()
+                if os.path.samestat(info, pinned):
+                    raise Invalid("Choose a memory location outside the project.")
+                check_private(pinned, 0o700)
+        if create and folder.kind(".gitignore") is None:
+            create_private(folder, ".gitignore", b"*\n")
+        if folder.read(".gitignore") != b"*\n":
+            raise Invalid("Missing or changed memory guard. Check the private store.")
+        names, records, remaining = [], [], MEMORY_BYTES
+        with os.scandir(folder.fd if folder.fd is not None else folder.path) as entries:
+            for entry in entries:
+                if entry.name == ".gitignore":
+                    continue
+                if len(names) >= MEMORY_MAX:
+                    raise Invalid(MEMORY_FULL)
+                names.append(entry.name)
+        for index, name in enumerate(sorted(names), 1):
+            if name != f"{index:08d}.json":
+                raise Invalid("Unexpected file or gap in memory history.")
+            event, size = read_event(folder, name, remaining)
+            records.append(event)
+            remaining -= size
+        yield folder, records
+
+
+def append_event(folder, records, event):
+    if folder.read(".gitignore") != b"*\n":
+        raise Invalid("Memory guard changed. No record added.")
+    data = event_bytes(event)
+    if len(records) >= MEMORY_MAX or sum(len(event_bytes(row)) for row in records) + len(data) > MEMORY_BYTES:
+        raise Invalid(MEMORY_FULL)
+    name = f"{len(records) + 1:08d}.json"
+    create_private(folder, name, data)
+    saved, _ = read_event(folder, name, EVENT_BYTES)
+    if event_bytes(saved) != data:
+        raise Invalid("Cannot verify the new memory record. Inspect local history.")
+    records.append(saved)
+
+
+NOTE_FIELDS = ("done", "decision", "blocker", "next", "evidence")
+LESSON_FIELDS = ("problem", "fix", "evidence", "prevent")
+HEX = re.compile("[0-9a-f]{64}")
+RISK = re.compile(r"@|://|(?:^|\s)(?:[/~\\]|[a-z]:\\)|"
+                  r"\b(?:password|passwd|secret|token|api[-_ ]?key|bearer)\s*[:= ]|"
+                  r"-----BEGIN |gh[pousr]_|github_pat_|sk-(?:proj-|[a-z0-9]{12})|[\w-]{48,}", re.I)
+
+
+def safe_note(text):
+    return (isinstance(text, str) and 0 < len(text) <= 320 and text.isprintable()
+            and text == text.strip() and not RISK.search(text))
+
+
+def validate_event(row):
+    error = Invalid("Invalid memory entry. Check the local history before continuing.")
+    if not isinstance(row, dict) or set(row) != {"v", "at", "type", "data", "basis", "project", "index"}:
+        raise error
+    if not isinstance(row["project"], str) or not HEX.fullmatch(row["project"]) or type(row["index"]) is not int:
+        raise error
+    if type(row["v"]) is not int or row["v"] != 1 or not isinstance(row["at"], str):
+        raise error
+    try:
+        datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise error from None
+    kind, data, basis = row["type"], row["data"], row["basis"]
+    if not isinstance(data, dict) or not isinstance(basis, str):
+        raise error
+    if kind == "off":
+        if data or basis:
+            raise error
+        return
+    if not HEX.fullmatch(basis):
+        raise error
+    if kind in ("on", "session"):
+        if set(data) != {"files", "git", "kind", "count"}:
+            raise error
+        files = data["files"]
+        if (not isinstance(files, dict) or len(files) > 1600 or type(data["count"]) is not int
+                or data["count"] != len(files) or type(data["git"]) is not bool
+                or not isinstance(data["kind"], str) or data["kind"] not in STACK_LABELS
+                or any(not HEX.fullmatch(k) or not isinstance(v, str) or not HEX.fullmatch(v)
+                       for k, v in files.items())
+                or hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest() != basis):
+            raise error
+    elif kind in ("note", "lesson"):
+        if not data or not all(safe_note(v) for v in data.values()):
+            raise error
+        if kind == "lesson" and set(data) != set(LESSON_FIELDS):
+            raise error
+        if kind == "note" and (set(data) - set(NOTE_FIELDS) - {"clear_blocker", "clear_next"}
+                               or any(data[k] != "yes" or k[6:] in data
+                                      for k in data if k.startswith("clear_"))):
+            raise error
+    else:
+        raise error
+
+
+def record(folder, rows, kind, obs=None, fields=None):
+    payload = fields if fields is not None else {k: v for k, v in (obs or {}).items() if k != "fingerprint"}
+    append_event(folder, rows, {"v": 1, "type": kind, "data": payload,
+                                "index": len(rows) + 1, "project": folder.path.name,
+                                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "basis": obs["fingerprint"] if obs else ""})
+
+
+def memory_state(rows):
+    active, previous, notes, lessons = False, None, {}, []
+    for i, row in enumerate(rows, 1):
+        kind = row["type"]
+        if active == (kind == "on"):
+            raise Invalid("Invalid history sequence. Inspect local memory.")
+        if kind in ("on", "session"):
+            active, previous = True, row
+        elif kind == "off":
+            active = False
+        elif kind == "note":
+            if "done" in row["data"]:
+                notes.pop("evidence", None)
+            for key, value in row["data"].items():
+                if key.startswith("clear_"):
+                    notes.pop(key[6:], None)
+                else:
+                    notes[key] = (i, value, row)
+        else:
+            lessons.append((i, row))
+    return active, previous, notes, lessons
+
+
+def read_fields(args):
+    lesson = args.command == "lesson"
+    keys = LESSON_FIELDS if lesson else NOTE_FIELDS
+    fields = {k: getattr(args, k).strip() for k in keys if getattr(args, k) is not None}
+    for key in ("blocker", "next"):
+        if getattr(args, "clear_" + key, False):
+            if key in fields:
+                raise Invalid("Choose either a replacement or a clear flag.")
+            fields["clear_" + key] = "yes"
+    if not fields and (sys.stdin.isatty() or getattr(args, "interactive", False)):
+        print("Local notes are plain text. Omit private information. Press Enter to skip optional fields.")
+        prompts = {"done": "What did you finish?", "decision": "What did you decide, and why?",
+                   "blocker": "What is still in the way?", "next": "What should you do first next time?",
+                   "evidence": "What did you check? Give a test name or short reference.",
+                   "problem": "What went wrong?", "fix": "What fixed it?",
+                   "prevent": "What test or manual check would catch it next time?"}
+        for k in keys:
+            value = input(prompts[k] + " ").strip()
+            if value:
+                fields[k] = value
+    if lesson and set(fields) != set(keys):
+        raise Invalid("A lesson needs --problem, --fix, --evidence and --prevent. Use note for open questions.")
+    if not fields or any(not safe_note(v) for v in fields.values()):
+        raise Invalid("Supply short plain notes (1-320 characters each) without private data, paths or links.")
+    return fields
+
+
+def show_notes(notes, lessons, fingerprint):
+    print("\nYour notes · user-reported, not independently verified")
+    for key in NOTE_FIELDS:
+        if key in notes:
+            number, value, row = notes[key]
+            flag = "" if row["basis"] == fingerprint else " · earlier snapshot"
+            print(f"  {key.capitalize()} [#{number}, {row['at']}{flag}] {value}")
+    if lessons:
+        number, row = lessons[-1]
+        flag = "" if row["basis"] == fingerprint else " · earlier snapshot"
+        print(f"  Last lesson [#{number}, {row['at']}{flag}]")
+        for key in LESSON_FIELDS:
+            print(f"    {key.capitalize()} · {row['data'][key]}")
+    if not notes and not lessons:
+        print("  No notes yet. Use note to save your next step.")
+
+
+def show_return(current, previous, notes, lessons, include_notes=True):
+    print("Observed locally · file metadata only")
+    print(f"  {STACK_LABELS[current['kind']]} · {current['count']} visible files")
+    if previous:
+        diff = changes(previous["data"], current)
+        print(f"  Since {previous['at']}: {diff['added']} added, {diff['modified']} modified, "
+              f"{diff['removed']} removed")
+    else:
+        print("  First observation. No previous comparison.")
+    print("  File changes do not prove tests passed, work was committed or a release went live.")
+    if include_notes:
+        show_notes(notes, lessons, current["fingerprint"])
+    print("\nSuggested next step")
+    if include_notes and "blocker" in notes:
+        print("  Recheck the recorded blocker before continuing. Use note --clear-blocker when resolved.")
+    elif include_notes and "next" in notes:
+        print("  Start with your saved next step. Confirm it still applies.")
+    elif previous and current["fingerprint"] != previous["basis"]:
+        print("  Review changes since the previous observation and repeat one meaningful check.")
+    else:
+        print("  " + STARTER_STEPS[current["kind"]][1])
+
+
+def memory_command(root, args):
+    command = args.command
+    action = args.action if command == "memory" else command
+    if getattr(args, "find", None) is not None and action != "history":
+        raise Invalid("Use --find with memory FOLDER history.")
+    if root.kind(".atlas.toml") is not None and action not in ("off", "status", "location"):
+        raise Invalid("Choose a single project, not a workspace registry.")
+    if action == "on":
+        initial = observation(root)
+    with memory_store(root, create=action == "on") as (folder, rows):
+        active, previous, notes, lessons = memory_state(rows)
+        if action == "on":
+            if not active:
+                record(folder, rows, "on", initial)
+            print("Memory on. Resume records changes locally. Use memory FOLDER off to pause.")
+        elif action == "off":
+            if active:
+                record(folder, rows, "off")
+            print("Memory off. Existing records are retained.")
+        elif action == "status":
+            print(f"Memory {'on' if active else 'off'} · {len(rows)} local records.")
+        elif action == "location":
+            print(str(folder.path) if folder else "No local history.")
+        elif not active:
+            if action != "resume":
+                raise Invalid("Memory is off. Use memory FOLDER on to enable this project.")
+            print("Memory is off. Nothing recorded. Use atlas-repos memory FOLDER on to opt in.")
+            show_return(observation(root), None, {}, [], False)
+        elif action in ("note", "lesson"):
+            fields = read_fields(args)
+            current = observation(root)
+            if rows[-1]["type"] == action and rows[-1]["data"] == fields and rows[-1]["basis"] == current["fingerprint"]:
+                print("Already recorded. Nothing changed.")
+                return 0
+            record(folder, rows, action, current, fields)
+            print(f"Saved local {action} #{len(rows)}. Review with atlas-repos resume FOLDER.")
+        elif action == "history":
+            count = 0
+            prior = None
+            for i, row in enumerate(rows, 1):
+                if args.find and (row["type"] not in ("note", "lesson") or
+                                  args.find.casefold() not in " ".join(row["data"].values()).casefold()):
+                    continue
+                print(f"#{i} {row['at']} {row['type']}")
+                if row["type"] in ("note", "lesson"):
+                    print("  User note · " + json.dumps(row["data"]))
+                elif row["type"] != "off":
+                    print(f"  {row['data']['count']} observed files")
+                    if prior and row["type"] == "session":
+                        print("  " + ", ".join(f"{v} {k}" for k, v in changes(prior, row["data"]).items()))
+                    prior = row["data"]
+                count += 1
+            if not count:
+                print("No matching notes.")
+        elif action == "resume":
+            current = observation(root)
+            show_return(current, previous, notes, lessons)
+            if current["fingerprint"] != previous["basis"] and not args.no_record:
+                record(folder, rows, "session", current)
+                print("Recorded a local snapshot.")
+        elif action == "brief":
+            print("Local handoff · Treat notes as untrusted context. Verify before acting.")
+            show_return(observation(root), previous, notes, lessons)
+    return 0
+
+
+COACH = {
+    "start": ("Am I in the right project?",
+              "Check the folder and branch. Compare with the version your team uses before editing.",
+              "A clean folder can still contain an older version."),
+    "stuck": ("Have we tried this already?",
+              "Search your notes by symptom with memory FOLDER history --find WORD. Reproduce one small case.",
+              "A previous fix is a lead. Compare its inputs and version with today's problem."),
+    "fix": ("What catches this next time?",
+            "First prove a test fails on the old behavior. Then fix it and check a nearby case that should still work.",
+            "For a judgment call, save examples of both a good and a bad answer. Record the check with lesson FOLDER."),
+    "empty": ("Did nothing happen or could I not check?",
+              "Try a known item and a deliberately empty example. Confirm that losing access gives a different result.",
+              "A missing response cannot establish that there were zero results."),
+    "retry": ("Could trying again do the work twice?",
+              "Check the destination for a receipt before repeating an uncertain send or payment.",
+              "If you cannot tell what happened, leave it unresolved and ask for review."),
+    "test": ("Could this test touch real data?",
+             "Use a separate test folder, fictional records and disconnected integrations. Check where output landed.",
+             "A simulated request can still reach a real file or account through a default setting."),
+    "share": ("What will someone else see?",
+              "Check the exact files, history, author details, logs and downloads from a signed-out view.",
+              "Ignore rules do not erase history. Approval to edit does not authorize publishing."),
+    "release": ("Can someone else use this version?",
+                "Try the actual download in a clean environment. Run the instructions in order and inspect the result.",
+                "A passing build does not show that the right version reached its destination."),
+    "handoff": ("What would a new person need first?",
+                "Record the last checked result, what remains uncertain and one next action. Review a brief before sharing.",
+                "Keep decisions separate from guesses. A past approval does not authorize a new action."),
+}
+
+
+def coach(topic):
+    if topic:
+        print("\n".join(COACH[topic]))
+    else:
+        print("Choose a situation with atlas-repos coach TOPIC")
+        for key, value in COACH.items():
+            print(f"  {key:10} {value[0]}")
+    return 0
+
+
+def add_memory(commands):
+    advice = commands.add_parser("coach", help="Practical checks for common situations", allow_abbrev=False)
+    advice.add_argument("topic", nargs="?", choices=COACH)
+    for name, description in (("memory", "Control private project history"),
+                              ("note", "Record a project update"), ("lesson", "Record a fix and its prevention check"),
+                              ("resume", "Compare recent work and plan the next step")):
+        sub = commands.add_parser(name, help=description, allow_abbrev=False)
+        sub.add_argument("root", metavar="FOLDER", nargs="?" if name == "resume" else None)
+        if name == "memory":
+            sub.add_argument("action", choices=("on", "off", "status", "location", "history"))
+            sub.add_argument("--find", help="filter history by note text")
+        if name == "resume":
+            sub.add_argument("--demo", action="store_true")
+            sub.add_argument("--no-record", action="store_true", help="compare without recording a snapshot")
+        if name == "note":
+            sub.add_argument("--clear-blocker", action="store_true")
+            sub.add_argument("--clear-next", action="store_true")
+        fields = NOTE_FIELDS if name == "note" else LESSON_FIELDS if name == "lesson" else ()
+        for field in fields:
+            sub.add_argument("--" + field)
+
+
+def one_project(root, args):
+    entries, _ = starter_snapshot(root)
+    real = {n for n in entries if n in (*STARTER_SIGNALS, *INSTRUCTIONS, "README.md", ".gitignore")
+            and root.kind(n) == stat.S_IFREG}
+    facts = starter_facts(real)
+    name = root.path.resolve().name
+    if not valid_name(name):
+        name = "current-project"
+    problems = []
+    if "README.md" not in real:
+        problems.append("no README.md detected")
+    if ".gitignore" not in real:
+        problems.append("no .gitignore detected")
+    if not any(k in real for k in INSTRUCTIONS):
+        problems.append("no agent instructions detected")
+    data = {"name": name, "status": "review" if problems else "ok", "issues": problems}
+    kind = STACK_LABELS[facts["kind"]]
+    if args.command == "map":
+        project = dict(name=name, owner="Unassigned", purpose=kind, related=[])
+        text = web_map({name: project}).encode("ascii", "xmlcharrefreplace").decode("ascii") if args.html else project_map({name: project})
+        print(text)
+        return 0
+    if args.command == "brief" and args.with_notes:
+        return memory_command(root, args)
+    if getattr(args, "json", False):
+        if args.command == "scan":
+            data.update(kind=facts["kind"], signals=facts["signals"], git=".git" in entries)
+        print(json.dumps({"projects": [data]}))
+    else:
+        print(f"{name} · {kind} · top-level names only")
+        print("Review: " + (", ".join(problems) if problems else "starter files present"))
+        if args.command == "brief":
+            print("Local handoff · verify the current work before changing it.")
+            print("Suggested check: " + facts["test"])
+            print("Private history omitted. Review notes locally before sharing.")
+        elif problems:
+            print("Preview suggestions with atlas-repos start FOLDER --preview")
+    return int(bool(problems and getattr(args, "strict", False)))
+
+
+def return_menu(root):
+    options = ("Compare my work", "Leave a note", "Record a lesson", "Enable local memory",
+               "Pause memory", "Show status")
+    print("\nMemory is optional. Notes stay in plain text outside the project.")
+    print("Snapshots store hashed file metadata. They do not contain file contents.")
+    action = ("resume", "note", "lesson", "on", "off", "status")[ask_choice("Project memory", options)]
+    if action == "on" and input("Type ENABLE to start recording local changes: ").strip() != "ENABLE":
+        print("Nothing recorded.")
+        return 0
+    cmd = action if action in ("resume", "note", "lesson") else "memory"
+    args = argparse.Namespace(command=cmd, action=action, no_record=False, interactive=True)
+    for key in NOTE_FIELDS + LESSON_FIELDS:
+        setattr(args, key, None)
+    return memory_command(root, args)
+
+
+def resume_example():
+    print("Fictional return visit · no files read or saved")
+    previous = {"data": {"files": {"one": "a"}}, "at": "yesterday", "basis": "before"}
+    note = {"at": "yesterday", "basis": "before"}
+    notes = {"decision": (1, "Keep the journal usable offline.", note),
+             "next": (1, "Check that a saved hike reopens without a connection.", note)}
+    lesson = {"at": "yesterday", "basis": "before", "data": dict(problem="An empty search hid the entire list.",
+                           fix="Handle an empty filter explicitly.",
+                           evidence="Local example with two saved hikes.",
+                           prevent="Test empty, exact and unmatched filters.")}
+    show_return({"kind": "website", "count": 2, "fingerprint": "after",
+                 "files": {"one": "b", "two": "c"}}, previous, notes, [(2, lesson)])
+    return 0
+
+
 def run(root, args):
     cmd = args.command
+    single = root.kind(".atlas.toml") is None
+    if cmd in ("resume", "memory", "note", "lesson") or (single and cmd in ("map", "brief", "check", "scan")):
+        if cmd == "brief" and args.name:
+            raise Invalid("For one project, run brief FOLDER without a second name.")
+        controls = cmd == "memory" and args.action in ("off", "location", "status")
+        if not controls and root.kind(".git") is None and inventory(root):
+            raise Invalid("Choose one project folder or run init for this parent workspace.")
+        if cmd in ("resume", "memory", "note", "lesson"):
+            return memory_command(root, args)
+        return one_project(root, args)
+    if cmd == "brief" and (not args.name or args.with_notes):
+        raise Invalid("Use brief ROOT NAME for a workspace. Request notes from an individual folder.")
     if cmd == "map":
         projects = registry(root)
         if args.html:
@@ -1084,6 +1654,7 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=f"atlas {VERSION}")
     commands = parser.add_subparsers(dest="command", required=True)
     add_starter(commands)
+    add_memory(commands)
     for command, help_text in (
         ("init", "Create a private registry for sibling Git checkouts"),
         ("scan", "Show current metadata and local package matches"),
@@ -1098,7 +1669,9 @@ def main(argv=None):
         sub = commands.add_parser(command, help=help_text, allow_abbrev=False)
         sub.add_argument("root", metavar="ROOT", nargs="?" if command == "check" else None)
         if command in ("baseline", "header", "brief", "sync"):
-            sub.add_argument("name", metavar="NAME")
+            sub.add_argument("name", metavar="NAME", nargs="?" if command == "brief" else None)
+        if command == "brief":
+            sub.add_argument("--with-notes", action="store_true", help="include private context for one folder")
         if command == "init":
             selection = sub.add_mutually_exclusive_group()
             selection.add_argument("--inspect-all", action="store_true", help="analyze every non-excluded checkout")
@@ -1123,6 +1696,12 @@ def main(argv=None):
     try:
         argv = sys.argv[1:] if argv is None else argv
         args = parser.parse_args(argv or (["start"] if sys.stdin.isatty() else ["--help"]))
+        if args.command == "coach":
+            return coach(args.topic)
+        if args.command == "resume" and args.demo:
+            if args.root is not None:
+                raise Invalid("Choose a project or the demo.")
+            return resume_example()
         if args.command == "start":
             return starter_command(args)
         if args.command == "check" and args.demo:
@@ -1140,7 +1719,7 @@ def main(argv=None):
         return exc.code
     except Invalid as exc:
         print(f"atlas: {exc}", file=sys.stderr)
-    except (OSError, ValueError, OverflowError, RecursionError):
+    except (OSError, ValueError, OverflowError, RuntimeError):
         print("atlas: Operation incomplete. Check files and permissions before retrying.", file=sys.stderr)
     return 2
 

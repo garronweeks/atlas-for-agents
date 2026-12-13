@@ -20,4 +20,6 @@ jobs:
       - run: python -IB test_atlas.py
       - run: python -m pip install --no-deps .
       - run: atlas-repos start --demo
+      - run: atlas-repos resume --demo
+      - run: atlas-repos coach fix
       - run: atlas-repos check --demo --json
