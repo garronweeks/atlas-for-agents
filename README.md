@@ -1,12 +1,22 @@
-# Atlas
+# Atlas for Agents
 
-**Start with one folder. Learn what belongs in it, how to check your work and how to save a version.**
+Start a project in one folder, save decisions locally and pick up where you left off. Atlas also maps related repositories and prepares handoffs for coding assistants. It runs on your computer with Python 3.11 or newer. No account, model or background service is required.
 
-Atlas guides your first project even if you have never used GitHub. It also maps
-related projects and prepares briefings for coding assistants. Everything runs
-locally with Python 3.11 or newer. No account, model or background service is required.
+**[Download Atlas 0.4.0](https://github.com/garronweeks/atlas-for-agents/releases/download/v0.4.0/atlas-repos-0.4.0-source.zip)** · [Release notes and checksums](https://github.com/garronweeks/atlas-for-agents/releases/tag/v0.4.0) · [Project Memory guide](https://github.com/garronweeks/atlas-for-agents/blob/v0.4.0/README.md)
 
-## Start here
+## Try Project Memory in 0.4.0
+
+Extract the **release ZIP** above. Open `Start Atlas.command` on macOS or `Start Atlas.cmd` on Windows and choose **Return to this project or manage memory**. To try it with a fictional project, run this in the extracted folder (on Windows use `py -3` in place of `python3`).
+
+```sh
+python3 -IB atlas.py resume --demo
+```
+
+Memory is off by default. If you enable it, notes are stored as local plain text. Keep private information out of them.
+
+**Working from this branch?** The source on `main` is 0.3.1. Use the release ZIP for memory, recall and coaching. The first-project walkthrough below works with either version.
+
+## Start your first project
 
 If you downloaded the source ZIP, extract it first. On macOS open
 `Start Atlas.command`. On Windows open `Start Atlas.cmd`. These shortcuts open a
@@ -49,15 +59,14 @@ file you intend to include. Ignore rules do not protect files already committed.
 
 ## Install the command
 
-Install from the directory containing the downloaded wheel. The command below
-works offline with a compatible Python already installed.
+Download the wheel from [the 0.4.0 release](https://github.com/garronweeks/atlas-for-agents/releases/tag/v0.4.0). From the directory containing the wheel, install offline with a compatible Python already installed.
 
 ```sh
-uv tool install --offline ./atlas_repos-0.3.1-py3-none-any.whl
+uv tool install --offline ./atlas_repos-0.4.0-py3-none-any.whl
 atlas-repos start --demo
 ```
 
-Prefer pip? Run `python -m pip install --no-deps ./atlas_repos-0.3.1-py3-none-any.whl`
+Prefer pip? Run `python -m pip install --no-deps ./atlas_repos-0.4.0-py3-none-any.whl`
 in a virtual environment. From source, substitute `python3 -IB atlas.py` for
 `atlas-repos` in any example.
 
