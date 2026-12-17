@@ -21,6 +21,7 @@ def config(name="catalog", owner="Example team", purpose="Index products", inspe
 class AtlasCLI(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(dir=WORK))
+        self.vault = self.root / "vault"
         self.project = self.root / "catalog"
         (self.project / ".git").mkdir(parents=True)
         self.registry = self.root / ".atlas.toml"
@@ -36,7 +37,8 @@ class AtlasCLI(unittest.TestCase):
 
     def cli(self, *args, code=0):
         result = subprocess.run([sys.executable, "-IB", str(HERE / "atlas.py"), *args],
-                                cwd=self.root, capture_output=True, text=True, input="", timeout=10)
+                                cwd=self.root, capture_output=True, text=True, input="", timeout=10,
+                                env=dict(os.environ, ATLAS_MEMORY_HOME=str(self.vault)))
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn(str(self.root), result.stdout + result.stderr)
@@ -299,6 +301,7 @@ class AtlasCLI(unittest.TestCase):
         result = subprocess.run([sys.executable, "-IB", str(HERE / "atlas.py"),
                                  "start", "--interactive", *args],
                                 cwd=self.root, input="\n".join(responses) + "\n",
+                                env=dict(os.environ, ATLAS_MEMORY_HOME=str(self.vault)),
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
@@ -418,6 +421,221 @@ class AtlasCLI(unittest.TestCase):
         self.cli("start", folder, "--apply", token)
         self.assertTrue((folder / "README.md").is_symlink())
         self.assertEqual(self.registry.read_bytes(), original)
+
+
+
+    def memory_files(self):
+        return sorted(self.vault.glob("*/*.json"))
+
+    def test_memory_opt_in_no_project_files_written(self):
+        self.assertIn("Memory is off", self.cli("resume", self.project))
+        self.cli("note", self.project, "--next", "Add a chart", code=2)
+        self.assertFalse(self.vault.exists())
+        self.cli("memory", self.project, "on")
+        self.cli("memory", self.project, "on")
+        self.cli("resume", self.project)
+        self.assertEqual(len(self.memory_files()), 1)
+        self.assertEqual([p.name for p in self.project.iterdir()], [".git"])
+        self.cli("note", self.project, "--next", "Add a chart")
+        self.cli("memory", self.project, "off")
+        self.assertNotIn("Add a chart", self.cli("resume", self.project))
+        self.cli("brief", self.project, "--with-notes", code=2)
+        self.assertEqual(len(self.memory_files()), 3)
+
+    def test_change_comparison_and_isolation(self):
+        a = self.fresh()
+        b = self.root / "other" / a.name
+        b.mkdir(parents=True)
+        (a / "src").mkdir()
+        f = a / "src" / "garden.py"
+        f.write_text("private-canary")
+        self.cli("memory", a, "on")
+        self.cli("note", a, "--done", "Draw garden", "--evidence", "Layout test", "--next", "Add trees")
+        self.cli("note", a, "--done", "Draw garden", "--evidence", "Layout test", "--next", "Add trees")
+        self.assertEqual(len(self.memory_files()), 2)
+        self.assertNotIn("garden", self.cli("brief", a))
+        self.assertIn("Draw garden", self.cli("brief", a, "--with-notes"))
+        self.assertIn("Memory is off", self.cli("resume", b))
+        f.write_text("A different length")
+        (a / "src" / "tree.py").touch()
+        (a / ".env").write_text("private-canary")
+        (a / "credentials.json").touch()
+        (a / "vendor").mkdir()
+        (a / "vendor" / "ignore").touch()
+        text = self.cli("resume", a, "--no-record")
+        self.assertIn("1 added, 1 modified, 0 removed", text)
+        self.assertIn("earlier snapshot", text)
+        self.assertEqual(len(self.memory_files()), 2)
+        self.assertIn("1 modified", self.cli("resume", a))
+        self.assertIn("0 modified", self.cli("resume", a))
+        self.assertEqual(len(self.memory_files()), 3)
+        for data in self.memory_files():
+            s = data.read_text()
+            for term in ("garden.py", "private-canary", str(a), "tree.py", "credentials.json"):
+                self.assertNotIn(term, s)
+        self.cli("note", a, "--done", "Second pass")
+        self.assertNotIn("Layout test", self.cli("resume", a))
+        self.assertIn("Layout test", self.cli("memory", a, "history"))
+
+    def test_lessons_require_evidence_and_prevention(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        args = ("lesson", p, "--problem", "Empty filter", "--fix", "Return full list")
+        self.cli(*args, code=2)
+        self.cli(*args, "--evidence", "Unit test", code=2)
+        self.cli(*args, "--evidence", "Unit test", "--prevent", "Test empty input")
+        self.cli("note", p, "--blocker", "Confirm expected output", "--next", "Try sample")
+        self.assertIn("Recheck the recorded blocker", self.cli("resume", p))
+        self.cli("note", p, "--clear-blocker")
+        text = self.cli("resume", p)
+        self.assertIn("Test empty input", text)
+        self.assertNotIn("Confirm expected output", text)
+        filtered = self.cli("memory", p, "history", "--find", "FILTER")
+        self.assertIn("Unit test", filtered)
+        self.assertNotIn("Try sample", filtered)
+        self.assertNotIn("Unit test", self.cli("brief", p))
+
+    def test_resurface_older_lesson_and_keep_recall_read_only(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        for problem, fix, guard in (("Blank filter hides results", "Reset the filter", "Check blank and exact"),
+                                    ("Export loses accents", "Encode HTML", "Try non-ASCII output")):
+            self.cli("lesson", p, "--problem", problem, "--fix", fix,
+                     "--evidence", "Fixture test", "--prevent", guard)
+        self.cli("note", p, "--blocker", "A BLANK filter failed again")
+        before = [f.read_bytes() for f in self.memory_files()]
+        for result in [self.cli("resume", p, "--no-record"), self.cli("recall", p, "blank filter")]:
+            self.assertIn("Possible match", result)
+            self.assertIn("Reset the filter", result)
+            self.assertIn("Check blank and exact", result)
+            self.assertIn("Fixture test", result)
+            self.assertNotIn("Encode HTML", result)
+        self.assertIn("No matching", self.cli("recall", p, "filter layout"))
+        self.assertIn("No matching", self.cli("recall", p, "blank filter text color button hover focus contrast layout"))
+        self.assertIn("Same symptom text", self.cli("recall", p, "blank filter hides results"))
+        self.assertIn("No matching", self.cli("recall", p, "error failed again"))
+        (p / "newfile.py").touch()
+        self.assertRegex(self.cli("resume", p, "--no-record"), r"Possible match .*earlier snapshot")
+        self.assertNotIn("Reset the filter", self.cli("brief", p))
+        self.assertEqual(before, [f.read_bytes() for f in self.memory_files()])
+        self.cli("note", p, "--clear-blocker")
+        self.assertIn("Encode HTML", self.cli("resume", p))
+        self.cli("memory", p, "off")
+        self.cli("recall", p, "blank filter", code=2)
+
+    def test_unsafe_notes_and_bad_data_fail_closed(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        for bad in ("private-canary@example.com", "password=private-canary", "one\ntwo", "x" * 321):
+            self.cli("note", p, "--next", bad, code=2)
+        self.assertEqual(len(self.memory_files()), 1)
+        record = self.memory_files()[0]
+        for data in (b"42\n", b"{}\n", b'{"v":1}\n{"v":2}', b"broken"):
+            record.write_bytes(data)
+            self.cli("resume", p, code=2)
+            self.assertEqual(record.read_bytes(), data)
+
+    def test_swapped_history_rejected(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        first = self.memory_files()[0]
+        self.cli("memory", self.fresh(), "on")
+        other = next(f for f in self.memory_files() if f != first)
+        first.write_bytes(other.read_bytes())
+        self.cli("resume", p, code=2)
+
+    def test_private_location(self):
+        self.vault = self.project / ".local"
+        self.cli("memory", self.project, "on", code=2)
+        self.assertFalse(self.vault.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_memory_permissions_and_links(self):
+        actual = self.root / "actual"
+        actual.mkdir(mode=0o700)
+        self.vault.symlink_to(actual, target_is_directory=True)
+        self.cli("memory", self.project, "on", code=2)
+        self.vault = actual
+        self.cli("memory", self.project, "on")
+        f = self.memory_files()[0]
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        f.chmod(0o644)
+        self.cli("memory", self.project, "history", code=2)
+
+    def test_one_project_and_spaces(self):
+        p = self.fresh()
+        (p / "index.html").touch()
+        self.assertIn("Website", self.cli("brief", p))
+        self.assertIn("First Project", self.cli("map", p, "--html"))
+        self.assertIn("Website".lower(), self.cli("scan", p, "--json"))
+        self.cli("check", p, "--strict", code=1)
+        for name in ("README.md", "AGENTS.md", ".gitignore"):
+            (p / name).touch()
+        self.cli("check", p, "--strict")
+        (self.ws / "Other Project" / ".git").mkdir(parents=True)
+        self.cli("init", self.ws, "--inspect-all")
+        self.assertIn("Other Project", self.cli("map", self.ws))
+        self.apply("Other Project")
+        self.assertIn("Other Project", self.cli("brief", self.ws, "Other Project"))
+
+    def test_memory_demo_and_return_menu(self):
+        self.assertIn("Fictional", self.cli("resume", "--demo"))
+        self.assertFalse(self.vault.exists())
+        self.wizard(["4", "4", "ENABLE"], self.project)
+        self.assertIn("Memory on", self.cli("memory", self.project, "status"))
+        self.wizard(["4", "2", "First steps", "", "", "Run sample", ""], self.project)
+        self.assertIn("Run sample", self.wizard(["4", "1"], self.project))
+
+    def test_coach_stands_alone(self):
+        overview = self.cli("coach")
+        for topic in ("start", "stuck", "fix", "test", "empty", "retry", "share", "release", "handoff"):
+            self.assertIn(topic, overview)
+            self.assertEqual(len(self.cli("coach", topic).splitlines()), 3)
+        self.assertFalse(self.vault.exists())
+
+    def test_over_budget_is_not_an_empty_success(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        (p / "a/b/c/d/e/f/g").mkdir(parents=True)
+        self.cli("resume", p, code=2)
+        self.assertEqual(len(self.memory_files()), 1)
+        self.cli("memory", p, "off")
+
+    def test_missing_record_blocks_append(self):
+        self.cli("memory", self.project, "on")
+        record = self.memory_files()[0]
+        later = record.with_name("00000003.json")
+        later.write_bytes(record.read_bytes())
+        later.chmod(0o600)
+        self.cli("note", self.project, "--decision", "No silent repair", code=2)
+        self.assertFalse(record.with_name("00000002.json").exists())
+
+    def test_memory_guard_checked_before_appending(self):
+        self.cli("memory", self.project, "on")
+        guard = self.memory_files()[0].parent / ".gitignore"
+        self.assertEqual(guard.read_bytes(), b"*\n")
+        guard.write_bytes(b"!*.json\n")
+        self.cli("note", self.project, "--next", "Check guard", code=2)
+        self.assertEqual(len(self.memory_files()), 1)
+
+    def test_reenable_without_summarizing_paused_interval(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        self.cli("memory", p, "off")
+        (p / "changed-while-paused").touch()
+        self.cli("memory", p, "on")
+        self.assertIn("0 added", self.cli("resume", p))
+        self.assertEqual(len(self.memory_files()), 3)
+
+    def test_no_sibling_history_in_single_project_check(self):
+        self.cli("memory", self.project, "on")
+        self.cli("note", self.project, "--decision", "Keep the first draft")
+        single = self.fresh()
+        self.cli("memory", single, "on")
+        self.assertNotIn("first draft", self.cli("brief", single, "--with-notes"))
+        self.cli("brief", self.ws, "store", "--with-notes", code=2)
+        self.cli("memory", self.ws, "on", code=2)
+        self.assertNotIn("first draft", self.cli("map", self.project))
 
 
 if __name__ == "__main__":

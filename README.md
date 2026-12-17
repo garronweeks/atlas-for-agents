@@ -2,19 +2,17 @@
 
 Start a project in one folder, save decisions locally and pick up where you left off. Atlas also maps related repositories and prepares handoffs for coding assistants. It runs on your computer with Python 3.11 or newer. No account, model or background service is required.
 
-**[Download Atlas 0.4.0](https://github.com/garronweeks/atlas-for-agents/releases/download/v0.4.0/atlas-repos-0.4.0-source.zip)** · [Release notes and checksums](https://github.com/garronweeks/atlas-for-agents/releases/tag/v0.4.0) · [Project Memory guide](https://github.com/garronweeks/atlas-for-agents/blob/v0.4.0/README.md)
+**[Download Atlas 0.4.0](https://github.com/garronweeks/atlas-for-agents/releases/download/v0.4.0/atlas-repos-0.4.0-source.zip)** · [Release notes and checksums](https://github.com/garronweeks/atlas-for-agents/releases/tag/v0.4.0) · [Project Memory guide](#pick-up-where-you-left-off)
 
 ## Try Project Memory in 0.4.0
 
-Extract the **release ZIP** above. Open `Start Atlas.command` on macOS or `Start Atlas.cmd` on Windows and choose **Return to this project or manage memory**. To try it with a fictional project, run this in the extracted folder (on Windows use `py -3` in place of `python3`).
+From a source checkout or the extracted **release ZIP**, you can try the demo without installing Atlas. Open `Start Atlas.command` on macOS or `Start Atlas.cmd` on Windows and choose **Return to this project or manage memory**. To try it with a fictional project, run this from the Atlas folder (on Windows use `py -3` in place of `python3`).
 
 ```sh
 python3 -IB atlas.py resume --demo
 ```
 
 Memory is off by default. If you enable it, notes are stored as local plain text. Keep private information out of them.
-
-**Working from this branch?** The source on `main` is 0.3.1. Use the release ZIP for memory, recall and coaching. The first-project walkthrough below works with either version.
 
 ## Start your first project
 
@@ -59,7 +57,7 @@ file you intend to include. Ignore rules do not protect files already committed.
 
 ## Install the command
 
-Download the wheel from [the 0.4.0 release](https://github.com/garronweeks/atlas-for-agents/releases/tag/v0.4.0). From the directory containing the wheel, install offline with a compatible Python already installed.
+Download the wheel from [the 0.4.0 release](https://github.com/garronweeks/atlas-for-agents/releases/tag/v0.4.0). From the directory containing the wheel, install offline with Python 3.11 or newer.
 
 ```sh
 uv tool install --offline ./atlas_repos-0.4.0-py3-none-any.whl
@@ -86,6 +84,87 @@ more files. To apply a non-interactive preview, keep the same options, remove
 bound to the chosen folder, its top-level names and types, and the proposed bytes.
 If anything no longer matches, review a fresh preview. For a list of choices,
 run `atlas-repos start --help`.
+
+## Pick up where you left off
+
+Try `atlas-repos resume --demo` for a fictional return visit. In the starter,
+choose **Return to this project or manage memory**. Enable memory only in a
+trusted project. You can record a note, compare a later visit or pause recording.
+In a terminal, run these commands from the project folder.
+
+```sh
+atlas-repos memory . on
+atlas-repos note .
+atlas-repos resume .
+```
+
+The note prompts ask what you finished, why you made a decision, what's
+blocked, what to do next and what you checked. Skip any field. Set
+`note . --clear-blocker` or `note . --clear-next` to retire an old reminder.
+Earlier entries stay in history. Text supplied via flags can enter shell history.
+
+Once enabled, `resume` compares visible file metadata with the last snapshot.
+It automatically records a new snapshot when the metadata changes. Use
+`resume . --no-record` to compare without writing. Nothing runs in the background.
+Observations, your notes and suggestions appear separately. A change to file
+size or modification time cannot establish what happened inside a file.
+Changes preserving both can be missed. A rename counts as a removal and addition.
+
+### Turn a mistake into a future check
+
+Run `atlas-repos lesson .` to record the problem, the fix, evidence and a check
+that would catch a repeat. Use a note for an unresolved theory. Atlas treats
+all descriptions and evidence as user reports. It never runs a proposed check.
+
+```sh
+atlas-repos recall . "blank filter hides results"
+atlas-repos memory . history --find filter
+atlas-repos coach fix
+atlas-repos brief .
+```
+
+When a blocker is active, `resume` looks for a matching earlier problem and shows
+its fix, evidence and prevention check. Use `recall` to try a symptom without
+adding it to Atlas history. Keep sensitive text out of shell arguments.
+Atlas compares words locally. It requires an exact problem with a useful term
+or at least two shared terms covering a quarter of the distinct useful terms
+across both descriptions. Higher overlap wins, then recency breaks ties.
+A match is a lead. Verify the fix on today's version.
+
+Use `coach` by itself to see nine situations, from a failed lookup to a release.
+The single-project `check`, `scan`, `map` and `brief` commands work without a
+registry. They inspect top-level names and types only. A present file may still
+need work. A plain brief excludes private notes. Use `brief . --with-notes`
+to review a fuller handoff locally before sharing any part of it. No AI service
+is contacted. The workspace form `brief ROOT NAME` never includes notes.
+
+### Memory controls
+
+Memory is off by default. `memory . status` shows the state. `memory . off`
+pauses collection and hides notes from the ordinary views. It keeps past records.
+Re-enabling starts a fresh comparison and makes old notes available again.
+`memory . history` lists entries while enabled. `memory . location` shows the
+private project folder so you can manage or remove the whole history yourself.
+Do not share its path or edit individual records.
+
+By default the store is in `~/.atlas-repos-memory`. To change it, set
+`ATLAS_MEMORY_HOME` to an absolute, dedicated private folder outside your projects
+with an existing parent. Use the same location for every visit. A different
+checkout, a move or a replacement directory can start a separate history.
+Notes are plaintext. Some obvious sensitive strings are refused, but the filter
+is incomplete. Never enter private data. Each project's memory folder includes a
+verified Git ignore rule as a precaution against accidental staging. This cannot
+protect against forced adds, tracked files or backup services. Keep the folder
+outside all checkouts and synced locations. Choose a private Windows account folder.
+On POSIX, directories must have mode 0700 and files 0600.
+
+Automatic observations store hashes of relative names and file metadata plus
+counts, project type and Git presence. They do not store file text or run Git.
+Hidden entries, common generated folders, likely credential files, links and
+nested repositories are skipped. Scans stop beyond six nested folders, 1,600
+visible regular files or 10,000 directory entries. Missing intermediate records,
+invalid records and storage limits stop the operation. Keep the existing history
+and choose a separate memory location if you reach 4,096 records or 32 MiB.
 
 ## Organize a workspace
 
@@ -157,7 +236,8 @@ Use the same preview and approval flow for these single-project updates.
 
 Atlas discovers immediate nonhidden directories containing a `.git` file or
 directory. Names start with an ASCII letter or digit and may contain letters,
-digits, dots, underscores and hyphens. Linked directories are skipped.
+digits, dots, internal spaces, underscores and hyphens. Quote names with spaces.
+Linked directories are skipped.
 
 For opted-in projects Atlas looks at root filenames, README.md, pyproject.toml,
 package.json, Cargo.toml and the three instruction files. It matches declared
