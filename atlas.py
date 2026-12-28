@@ -1115,7 +1115,8 @@ def changes(before, after):
 MEMORY_MAX = 4096
 MEMORY_BYTES = 32 * 1024 * 1024
 EVENT_BYTES = 256 * 1024
-MEMORY_FULL = "History limit reached. Keep the old store and choose another ATLAS_MEMORY_HOME."
+MEMORY_FULL = ("History limit reached. Pause this project with memory FOLDER off before "
+               "choosing another ATLAS_MEMORY_HOME. Keep the old store.")
 
 
 def event_bytes(event):
@@ -1204,13 +1205,18 @@ def memory_store(root, create=False):
             for entry in entries:
                 if entry.name == ".gitignore":
                     continue
-                if len(names) >= MEMORY_MAX:
+                # Older versions could fill the store while recording was on.
+                # Allow exactly one extra entry for a final pause in that case.
+                if len(names) >= MEMORY_MAX + 1:
                     raise Invalid(MEMORY_FULL)
                 names.append(entry.name)
         for index, name in enumerate(sorted(names), 1):
             if name != f"{index:08d}.json":
                 raise Invalid("Unexpected file or gap in memory history.")
-            event, size = read_event(folder, name, remaining)
+            last = index == len(names)
+            event, size = read_event(folder, name, EVENT_BYTES if last else remaining)
+            if (index > MEMORY_MAX or size > remaining) and not (last and event["type"] == "off"):
+                raise Invalid(MEMORY_FULL)
             records.append(event)
             remaining -= size
         yield folder, records
@@ -1220,8 +1226,12 @@ def append_event(folder, records, event):
     if folder.read(".gitignore") != b"*\n":
         raise Invalid("Memory guard changed. No record added.")
     data = event_bytes(event)
-    if len(records) >= MEMORY_MAX or sum(len(event_bytes(row)) for row in records) + len(data) > MEMORY_BYTES:
-        raise Invalid(MEMORY_FULL)
+    if event["type"] != "off":
+        # A pause has a fixed timestamp width but its index may gain a digit.
+        pause = dict(event, type="off", data={}, basis="", index=len(records) + 2)
+        required = len(data) + len(event_bytes(pause))
+        if len(records) + 2 > MEMORY_MAX or sum(len(event_bytes(row)) for row in records) + required > MEMORY_BYTES:
+            raise Invalid(MEMORY_FULL)
     name = f"{len(records) + 1:08d}.json"
     create_private(folder, name, data)
     saved, _ = read_event(folder, name, EVENT_BYTES)

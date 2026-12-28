@@ -35,8 +35,15 @@ class AtlasCLI(unittest.TestCase):
         (self.ws / "store" / "pyproject.toml").write_text(
             '[project]\nname="store"\ndescription="Order products"\ndependencies=["demo-api>=1"]\n')
 
-    def cli(self, *args, code=0):
-        result = subprocess.run([sys.executable, "-IB", str(HERE / "atlas.py"), *args],
+    def cli(self, *args, code=0, limits=None):
+        command = [sys.executable, "-IB", str(HERE / "atlas.py")]
+        if limits:
+            # Use the real CLI with small limits so both boundaries are cheap to exercise.
+            command[2:] = ["-c", "import runpy,sys; m=runpy.run_path(sys.argv[1]); "
+                           "main=m['main']; main.__globals__.update(MEMORY_MAX=int(sys.argv[2]), "
+                           "MEMORY_BYTES=int(sys.argv[3])); sys.exit(main(sys.argv[4:]))",
+                           str(HERE / "atlas.py"), *map(str, limits)]
+        result = subprocess.run([*command, *args],
                                 cwd=self.root, capture_output=True, text=True, input="", timeout=10,
                                 env=dict(os.environ, ATLAS_MEMORY_HOME=str(self.vault)))
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
@@ -543,6 +550,55 @@ class AtlasCLI(unittest.TestCase):
         other = next(f for f in self.memory_files() if f != first)
         first.write_bytes(other.read_bytes())
         self.cli("resume", p, code=2)
+
+    def test_reserve_pause_before_appending_notes(self):
+        p = self.project
+        self.cli("memory", p, "on", limits=(2, 4096))
+        before = self.memory_files()[0].read_bytes()
+        self.cli("note", p, "--next", "Later", limits=(2, 4096), code=2)
+        # A note fits in the remaining bytes but a note plus pause does not.
+        self.cli("note", p, "--next", "Later", limits=(8, len(before) + 300), code=2)
+        self.assertEqual([f.read_bytes() for f in self.memory_files()], [before])
+        self.cli("memory", p, "off", limits=(2, len(before) + 300))
+        self.assertIn("Memory off", self.cli("memory", p, "status", limits=(2, len(before) + 300)))
+
+    def test_pause_existing_full_history_once(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        first = self.memory_files()[0].read_bytes()
+        limits = (1, len(first))
+        self.cli("memory", p, "off", limits=limits)
+        self.cli("memory", p, "off", limits=limits)
+        self.assertIn("Memory off", self.cli("memory", p, "status", limits=limits))
+        self.cli("memory", p, "on", limits=limits, code=2)
+        self.assertEqual(len(self.memory_files()), 2)
+        self.assertEqual(self.memory_files()[0].read_bytes(), first)
+
+    def test_exact_byte_fit_when_pause_gains_a_digit(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        for n in range(2, 9):
+            self.cli("note", p, "--next", f"Step {n}")
+        files = self.memory_files()
+        note = json.loads(files[-1].read_bytes())
+        pause = dict(note, type="off", index=10, basis="", data={})
+        size = sum(f.stat().st_size for f in files) + files[-1].stat().st_size
+        size += len(json.dumps(pause, sort_keys=True, separators=(",", ":"))) + 1
+        self.cli("note", p, "--next", "Step 9", limits=(10, size - 1), code=2)
+        self.cli("note", p, "--next", "Step 9", limits=(10, size))
+        self.cli("memory", p, "off", limits=(10, size))
+        self.assertEqual(sum(f.stat().st_size for f in self.memory_files()), size)
+
+    def test_only_a_final_pause_can_exceed_previous_limits(self):
+        p = self.project
+        self.cli("memory", p, "on")
+        self.cli("note", p, "--next", "Later")
+        size = sum(f.stat().st_size for f in self.memory_files())
+        self.cli("memory", p, "status", limits=(1, 4096), code=2)
+        self.cli("memory", p, "status", limits=(9, size - 1), code=2)
+        self.cli("memory", p, "off")
+        self.cli("memory", p, "status", limits=(1, 4096), code=2)
+        self.cli("memory", p, "status", limits=(9, size - 1), code=2)
 
     def test_private_location(self):
         self.vault = self.project / ".local"
