@@ -163,8 +163,11 @@ counts, project type and Git presence. They do not store file text or run Git.
 Hidden entries, common generated folders, likely credential files, links and
 nested repositories are skipped. Scans stop beyond six nested folders, 1,600
 visible regular files or 10,000 directory entries. Missing intermediate records,
-invalid records and storage limits stop the operation. Keep the existing history
-and choose a separate memory location if you reach 4,096 records or 32 MiB.
+invalid records and storage limits stop the operation. Atlas reserves room for
+a pause within the 4,096-record and 32 MiB limits. At the limit, run
+`atlas-repos memory . off` before changing the memory location. Keep the old
+history. If an earlier version already filled the store, Atlas can append one
+final pause beyond the limit. Older versions cannot read that extended history.
 
 ## Organize a workspace
 
